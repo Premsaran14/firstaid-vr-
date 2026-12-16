@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR First Aid Trainer: Bus Stop Park</title>
+<script src="https://aframe.io/releases/1.7.1/aframe.min.js"></script>
+<script>
+(() => {
+const T = AFRAME.THREE, $ = s => document.querySelector(s), V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
+let TICK = null;
+
+// Left stick = walk, right stick = snap turn
+AFRAME.registerComponent('thumb-locomotion', {
+  init() {
+    this.v = { x: 0, y: 0 }; this.turned = false; this.q = new T.Quaternion(); this.e = new T.Euler(0, 0, 0, 'YXZ');
+    const bind = () => {
+      $('#leftHand').addEventListener('thumbstickmoved', ev => { this.v.x = ev.detail.x; this.v.y = ev.detail.y; });
+      $('#rightHand').addEventListener('thumbstickmoved', ev => { const x = ev.detail.x;
+        if (Math.abs(x) > .7) { if (!this.turned) { this.turned = true; this.el.object3D.rotation.y += (x > 0 ? -1 : 1) * Math.PI / 4; } } else this.turned = false; });
+    };
+    this.el.sceneEl.hasLoaded ? bind() : this.el.sceneEl.addEventListener('loaded', bind);
+  },
+  tick(t, dt) {
+    const { x, y } = this.v; if (Math.abs(x) < .15 && Math.abs(y) < .15) return;
+    this.el.querySelector('#cam').object3D.getWorldQuaternion(this.q); this.e.setFromQuaternion(this.q);
+    const yaw = this.e.y, s = 1.6 * dt / 1000, p = this.el.object3D.position;
+    p.x += (x * Math.cos(yaw) + y * Math.sin(yaw)) * s; p.z += (-x * Math.sin(yaw) + y * Math.cos(yaw)) * s;
+    p.x = Math.max(-8, Math.min(8, p.x)); p.z = Math.max(-9, Math.min(3, p.z));
+  }
+});
+AFRAME.registerComponent('trainer', { tick(t, d) { TICK && TICK(Math.min(d / 1000, .1)); } });
+
+// ---------- Patient anchors (standing model coordinates; the model is rotated when lying down) ----------
+const ANC = { chest: [0, 1.3, .13], abdomen: [0, 1.02, .14], upperBack: [0, 1.32, -.13], shL: [.22, 1.45, 0], shR: [-.22, 1.45, 0],
+  head: [0, 1.68, .1], mouth: [0, 1.6, .11], padA: [-.09, 1.38, .14], padB: [.17, 1.12, .12], wound: [.1, .71, .08], burn: [.245, 1.0, .05] };
+
+function person(o) {
+  const sk = '#b07c58', sh = o.shirt, pants = '#33405a', M = (c, r = .8) => `material="color:${c};roughness:${r}"`;
+  const T = AFRAME.THREE, v = a => new T.Vector3(...a);
+  // tapered limb from point a to point b, plus small round joint
+  const limb = (a, b, r1, r2, c) => { const A = v(a), d = v(b).sub(A), m = A.clone().addScaledVector(d, .5), L = d.length();
+    const e = new T.Euler().setFromQuaternion(new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 1, 0), d.normalize()), 'YXZ');
+    return `<a-cone position="${m.x} ${m.y} ${m.z}" rotation="${[e.x, e.y, e.z].map(x => x * 180 / Math.PI).join(' ')}" radius-bottom="${r1}" radius-top="${r2}" height="${L}" ${M(c)}></a-cone><a-sphere position="${b.join(' ')}" radius="${r2}" ${M(c)}></a-sphere>`; };
+  // palm, four fingers and a thumb
+  const hand = (p, s, dir) => `<a-entity position="${p.join(' ')}" rotation="0 0 ${dir}">
+    <a-sphere position="0 -.035 0" radius=".04" scale=".95 1.1 .5" ${M(sk)}></a-sphere>
+    ${[-.027, -.009, .009, .027].map((x, n) => `<a-capsule position="${x} -.096 0" radius=".0085" length="${n === 1 || n === 2 ? .045 : .035}" ${M(sk)}></a-capsule>`).join('')}
+    <a-capsule position="${-s * .045} -.045 .008" rotation="0 0 ${-s * 40}" radius=".01" length=".035" ${M(sk)}></a-capsule></a-entity>`;
+  const arms = [-1, 1].map(s => {
+    const S0 = [s * .205, 1.45, 0]; let E = [s * .25, 1.16, 0], W = [s * .255, .9, .02], dir = 0;
+    if (o.choke) { E = [s * .25, 1.19, .08]; W = [s * .07, 1.4, .17]; dir = 180 + s * 35; }
+    if (o.saved && s === 1) { E = [.4, 1.38, .04]; W = [.45, 1.66, .08]; dir = 180; }
+    return limb(S0, E, .058, .042, sh) + limb(E, W, .042, .028, sk) + hand(W, s, dir); }).join('');
+  // legs: thigh + knee + calf (with muscle bulge) + ankle + trouser cuff + proper shoe
+  const legs = [-1, 1].map(s => {
+    const hip = [s * .085, .96, 0], knee = [s * .095, .54, .012], ank = [s * .098, .1, 0], cuffY = .15;
+    const shoe = '#2b2b2e';
+    return limb(hip, knee, .082, .058, pants)
+      + `<a-sphere position="${s * .09} .78 .028" radius=".07" scale="1 1.5 .8" ${M(pants)}></a-sphere>`            // quadriceps
+      + limb(knee, ank, .056, .038, pants)
+      + `<a-sphere position="${s * .097} .41 -.02" radius=".052" scale="1 1.6 .85" ${M(pants)}></a-sphere>`           // calf
+      + `<a-cylinder position="${s * .098} ${cuffY} 0" radius=".045" height=".05" ${M('#2a3550', 1)}></a-cylinder>`     // trouser hem
+      + `<a-sphere position="${s * .098} .095 .005" radius=".04" ${M('#f2f2f2', 1)}></a-sphere>`                       // sock / ankle
+      + `<a-sphere position="${s * .098} .055 -.03" radius=".05" scale="1 .95 1.05" ${M(shoe, .6)}></a-sphere>`         // heel
+      + `<a-sphere position="${s * .098} .05 .08" radius=".052" scale="1 .85 1.9" ${M(shoe, .6)}></a-sphere>`           // toe box
+      + `<a-box position="${s * .098} .012 .03" width=".105" height=".024" depth=".26" ${M('#e8e8e8', .9)}></a-box>`   // sole
+  }).join('');
+  const eyes = o.closed ? [-1, 1].map(s => `<a-box position="${s * .035} 1.685 .1" width=".03" height=".004" depth=".006" color="#1a1210"></a-box>`).join('')
+    : [-1, 1].map(s => `<a-sphere position="${s * .035} 1.685 .09" radius=".013" color="#f4f0e8"></a-sphere><a-sphere position="${s * .035} 1.685 .101" radius=".007" color="#1a1210"></a-sphere>`).join('');
+  const brows = [-1, 1].map(s => `<a-box position="${s * .035} 1.71 .1" width=".034" height=".007" depth=".008" color="#1a1210"></a-box>`).join('');
+  const mouth = o.saved ? `<a-torus position="0 1.622 .097" rotation="0 0 200" arc="140" radius=".028" radius-tubular=".005" color="#7a2f2f"></a-torus>`
+    : `<a-box position="0 1.61 .1" width=".045" height=".006" depth=".008" color="#7a3b3b"></a-box>`;
+  const wound = !o.wound ? '' : o.saved ? `<a-cone position=".095 .78 .005" radius-bottom=".083" radius-top=".09" height=".11" color="#f1ead8"></a-cone>`
+    : `<a-sphere position=".1 .71 .08" radius=".08" scale="1 1.3 .35" material="color:#8b1a1a;opacity:.85;transparent:true"></a-sphere><a-sphere position=".1 .71 .09" radius=".035" scale="1 1.4 .3" color="#5e0b0b"></a-sphere>`;
+  const burn = !o.burn ? '' : o.saved ? `<a-cylinder position=".252 1.02 .01" radius=".048" height=".13" color="#f4f4f0"></a-cylinder>`
+    : `<a-sphere position=".25 1.02 .035" radius=".035" scale="1 1.6 .4" color="#c0392b"></a-sphere><a-sphere position=".253 1.03 .048" radius=".014" scale="1 1 .5" color="#e8a09a"></a-sphere>`;
+  return `${eyes}${brows}${mouth}${arms}${legs}${wound}${burn}
+  <a-sphere position="0 1.67 0" radius=".105" scale=".95 1.12 1" ${M(sk, .7)}></a-sphere>
+  <a-sphere position="0 1.705 -.022" radius=".11" scale="1 .98 1" ${M('#1a1210', 1)}></a-sphere>
+  <a-sphere position="-.1 1.665 0" radius=".024" scale=".5 1.2 1" color="#a56d4b"></a-sphere><a-sphere position=".1 1.665 0" radius=".024" scale=".5 1.2 1" color="#a56d4b"></a-sphere>
+  <a-cone position="0 1.65 .112" rotation="90 0 0" radius-bottom=".016" radius-top=".008" height=".028" color="#a56d4b"></a-cone>
+  <a-cylinder position="0 1.54 0" radius=".045" height=".11" ${M(sk, .7)}></a-cylinder>
+  <a-cone data-t position="0 1.24 0" radius-bottom=".14" radius-top=".19" height=".46" scale="1 1 .62" ${M(sh, 1)}></a-cone>
+  <a-sphere position="0 1.45 0" radius=".19" scale="1.12 .42 .62" ${M(sh, 1)}></a-sphere>
+  <a-cylinder position="0 1.015 0" radius=".142" height=".045" scale="1 1 .64" color="#222"></a-cylinder>
+  <a-sphere position="0 .97 0" radius=".15" scale="1 .65 .65" ${M(pants, 1)}></a-sphere>
+  ${Object.entries(ANC).map(([k, p]) => `<a-entity data-n="${k}" position="${p.join(' ')}"></a-entity>`).join('')}`;
+}
+
+// ---------- Scenarios ----------
+const ROAD = 'w:0,1.2,-9';
+const SC = {
+cpr: { n: 'Cardiac arrest: CPR + AED', pose: 'lie', closed: 1, shirt: '#2f6690', steps: [
+  { t: 'Check for danger', d: 'Look towards the road and the bus for 2 seconds. Is it safe to help?', say: 'Check for danger first. Look towards the road.', type: 'gaze', a: ROAD, secs: 2 },
+  { t: 'Check response', d: 'Kneel beside him. Tap both shoulders firmly with your hand, 3 times, and shout "Are you OK?"', say: 'Tap both shoulders firmly and shout, are you okay?', type: 'strike', a: ['shL', 'shR'], n: 3, speed: .4, r: .2, ok: 'No response.' },
+  { t: 'Call 112', d: 'Walk to the bench, hold GRIP or TRIGGER to pick up the phone and bring it to your ear. Ask for an ambulance and an AED.', say: 'Pick up the phone from the bench and bring it to your ear. Call one one two.', type: 'grab', o: [{ id: 'phone', to: 'ear', r: .28 }], ok: 'Ambulance is on the way.' },
+  { t: 'Check breathing', d: 'Look at his chest for 5 seconds. Look, listen and feel for normal breathing.', say: 'Look at the chest for five seconds. Is he breathing normally?', type: 'gaze', a: 'chest', secs: 5, ok: 'Not breathing normally. Start CPR.' },
+  { t: 'Start CPR', d: 'Kneel. Put your hand over the centre of his chest and push down fast with the controller. About 5 cm, 100 to 120 per minute, 30 pushes. Follow the beep.', say: 'Push hard and fast in the centre of the chest. Follow the beep.', type: 'push', a: 'chest', n: 30, metro: 1, ok: '30 pushes done.' },
+  { t: 'Attach the AED pads', d: 'A bystander brings the AED. Pick up each pad and stick it on his chest: one upper right, one lower left.', say: 'Take the pads from the AED and place them on the bare chest.', type: 'grab', o: [{ id: 'pad1', to: 'padA', r: .14 }, { id: 'pad2', to: 'padB', r: .14 }], on() { aed(1); } },
+  { t: 'AED is analysing', d: 'Do not touch him while the AED analyses.', say: 'Analysing heart rhythm. Do not touch the patient.', type: 'wait', secs: 3.5, on() { aedT('ANALYZING'); }, aedv: 1 },
+  { t: 'Deliver the shock', d: 'Shock advised. Everyone stand clear. Tap the flashing orange button with your hand.', say: 'Shock advised. Stand clear. Press the flashing button.', type: 'strike', a: 'w:-0.26,0.09,-1.69', n: 1, speed: .25, r: .09, on() { aedT('SHOCK ADVISED'); }, ok: 'Shock delivered.', aedv: 1 },
+  { t: 'Resume CPR', d: 'Start pushing again straight away. 10 pushes. Keep going until help arrives.', say: 'Resume CPR immediately.', type: 'push', a: 'chest', n: 10, metro: 1 }
+]},
+choke: { n: 'Choking adult', pose: 'stand', shirt: '#8a3b3b', choke: 1, steps: [
+  { t: 'Is he choking?', d: 'He is clutching his throat and cannot speak. Look at his face for 3 seconds and ask "Are you choking?"', say: 'He is clutching his throat. Look at his face and ask, are you choking?', type: 'gaze', a: 'head', secs: 3, ok: 'He cannot cough or speak.' },
+  { t: '5 back blows', d: 'Walk behind him. Strike between his shoulder blades with the heel of your hand: 5 firm, fast blows.', say: 'Stand behind him and give five firm back blows between the shoulder blades.', type: 'strike', a: 'upperBack', n: 5, speed: 1, r: .25 },
+  { t: '5 abdominal thrusts', d: 'Stay behind him. Fist just above the navel, other hand over it. Pull sharply inward and upward, 5 times.', say: 'Now five abdominal thrusts. Pull sharply inward and upward.', type: 'strike', a: 'abdomen', n: 5, speed: 1, r: .25, ok: 'The object shoots out!', fin() { eject(); } },
+  { t: 'Get him checked', d: 'He is breathing again. Even so he needs a medical check. Pick up the phone and call 112. (If he ever becomes unresponsive, start CPR.)', say: 'He can breathe again. Call one one two for a medical check.', type: 'grab', o: [{ id: 'phone', to: 'ear', r: .28 }], ok: 'Help is on the way.' }
+]},
+bleed: { n: 'Severe bleeding', pose: 'lie', shirt: '#d4a017', wound: 1, pool: 1, steps: [
+  { t: 'Check for danger', d: 'He fell off his bike. Look towards the road for 2 seconds to check traffic is not a danger.', say: 'Check for danger. Look towards the road.', type: 'gaze', a: ROAD, secs: 2 },
+  { t: 'Call 112', d: 'Pick up the phone from the bench and bring it to your ear. Tell them there is heavy bleeding.', say: 'Call one one two. Tell them about the heavy bleeding.', type: 'grab', o: [{ id: 'phone', to: 'ear', r: .28 }], ok: 'Ambulance requested.' },
+  { t: 'Cover the wound', d: 'Pick up the clean cloth from the bench and place it directly on the wound.', say: 'Place a clean cloth directly on the wound.', type: 'grab', o: [{ id: 'cloth', to: 'wound', r: .14 }] },
+  { t: 'Press firmly', d: 'Put your hand on the cloth and press hard: keep GRIP or TRIGGER held for 8 seconds. Do not lift to check.', say: 'Press firmly on the wound. Hold the grip for eight seconds.', type: 'hold', a: 'wound', secs: 8, r: .16, press: 1 },
+  { t: 'Bandage it', d: 'Pick up the bandage and wrap it firmly over the cloth.', say: 'Wrap the bandage firmly over the cloth.', type: 'grab', o: [{ id: 'bandage', to: 'wound', r: .14 }] },
+  { t: 'Keep him warm', d: 'Cover him with the jacket and keep him still and calm until help arrives. (Tourniquets are only for life-threatening limb bleeding if you are trained.)', say: 'Cover him with the jacket and keep him still until help arrives.', type: 'grab', o: [{ id: 'jacket', to: 'abdomen', r: .25 }] }
+]},
+burn: { n: 'Burn injury', pose: 'stand', shirt: '#3f7a52', burn: 1, props: 'bbq', steps: [
+  { t: 'Remove the heat', d: 'He touched the hot barbecue. Look at the grill for 2 seconds to make sure the heat source is away from him.', say: 'He touched the barbecue. Look at the grill and make sure the heat is away from him.', type: 'gaze', a: 'w:-1.8,.8,-2.9', secs: 2 },
+  { t: 'Cool the burn', d: 'Pick up the water bottle and hold it over the burn so water runs over it. Real treatment is 20 minutes; here it is 12 seconds.', say: 'Hold the bottle over the burn and let cool water run over it.', type: 'hold', a: 'burn', secs: 12, r: .22, obj: 'bottle', ok: 'Burn cooled.' },
+  { t: 'Cover loosely', d: 'Place the clean cloth (or cling film) loosely over the burn. No ice, butter or toothpaste. Do not burst blisters.', say: 'Cover the burn loosely with a clean cloth.', type: 'grab', o: [{ id: 'cloth', to: 'burn', r: .14 }] },
+  { t: 'Get medical help', d: 'Large, deep burns, or burns on the face or hands, need urgent care. Pick up the phone and call 112.', say: 'For serious burns, call one one two.', type: 'grab', o: [{ id: 'phone', to: 'ear', r: .28 }], ok: 'Help is on the way.' }
+]}};
+
+const OB = {
+  phone: `<a-box width=".07" height=".012" depth=".14" color="#111"></a-box><a-plane rotation="-90 0 0" position="0 .007 0" width=".06" height=".12" material="shader:flat;color:#2d6cdf"></a-plane>`,
+  cloth: `<a-box width=".14" height=".025" depth=".14" color="#f4f4f0"></a-box>`,
+  bandage: `<a-cylinder rotation="90 0 0" radius=".04" height=".07" color="#e8dcc0"></a-cylinder>`,
+  bottle: `<a-cylinder radius=".035" height=".2" material="color:#4aa3df;opacity:.7;transparent:true"></a-cylinder><a-cylinder position="0 .11 0" radius=".015" height=".03" color="#fff"></a-cylinder><a-cylinder data-s visible="false" position="0 -.2 0" radius=".006" height=".4" material="shader:flat;color:#8fd3ff;opacity:.7;transparent:true"></a-cylinder>`,
+  jacket: `<a-box width=".5" height=".05" depth=".4" color="#2e6b4f"></a-box>`,
+  pad1: `<a-box width=".1" height=".012" depth=".13" color="#fff"></a-box><a-box position="0 .007 0" width=".07" height=".004" depth=".1" color="#e74c3c"></a-box>`
+};
+OB.pad2 = OB.pad1;
+const SP = { phone: [2.2, .5, -1.4], cloth: [2.2, .5, -1.75], bandage: [2.2, .5, -2.05], bottle: [2.2, .6, -2.35], jacket: [2.2, .5, -2.65], pad1: [-.5, .12, -1.75], pad2: [-.2, .12, -1.75] };
+
+document.addEventListener('DOMContentLoaded', () => { const s = $('a-scene'); s.hasLoaded ? boot() : s.addEventListener('loaded', boot); });
+
+function boot() {
+  const sc = $('a-scene'), env = $('#env'), objs = $('#objs'), cam = $('#cam');
+  const add = (h, p = env) => p.insertAdjacentHTML('beforeend', h);
+  const tex = (w, h, f) => { const c = document.createElement('canvas'); c.width = w; c.height = h; f(c.getContext('2d'), w, h); return c.toDataURL('image/jpeg', .85); };
+
+  // ---------- Environment: campus bus stop and park ----------
+  const grass = tex(256, 256, (g, w, h) => { g.fillStyle = '#4f8a3a'; g.fillRect(0, 0, w, h); for (let i = 0; i < 2500; i++) { g.fillStyle = `hsl(${95 + Math.random() * 25},45%,${28 + Math.random() * 18}%)`; g.fillRect(Math.random() * w, Math.random() * h, 2, 4); } });
+  const pave = tex(256, 256, (g, w, h) => { g.fillStyle = '#b9b4aa'; g.fillRect(0, 0, w, h); g.strokeStyle = '#8f8a80'; g.lineWidth = 3; for (let i = 0; i <= 256; i += 64) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 256); g.moveTo(0, i); g.lineTo(256, i); g.stroke(); } for (let i = 0; i < 600; i++) { g.fillStyle = `rgba(0,0,0,${Math.random() * .06})`; g.fillRect(Math.random() * w, Math.random() * h, 3, 3); } });
+  const wins = tex(128, 256, (g, w, h) => { g.fillStyle = '#c9b79c'; g.fillRect(0, 0, w, h); for (let y = 10; y < h; y += 32) for (let x = 10; x < w; x += 32) { g.fillStyle = '#35506b'; g.fillRect(x, y, 18, 22); } });
+  add(`<a-plane rotation="-90 0 0" position="0 -.02 -12" width="90" height="90" material="src:url(${grass});repeat:30 30;roughness:1"></a-plane>
+    <a-plane rotation="-90 0 0" position="0 .005 -4" width="16" height="14" material="src:url(${pave});repeat:8 7;roughness:.9"></a-plane>
+    <a-plane rotation="-90 0 0" position="0 .003 -14" width="90" height="5" color="#3b3d40"></a-plane>
+    <a-box position="0 .08 -11.6" width="90" height=".16" depth=".3" color="#aaa"></a-box>
+    <a-box position="2.2 .42 -2" width=".5" height=".06" depth="1.8" color="#8a5a35"></a-box><a-box position="2.45 .72 -2" width=".06" height=".55" depth="1.8" color="#8a5a35"></a-box>
+    <a-box position="2.2 .2 -2.8" width=".4" height=".4" depth=".06" color="#333"></a-box><a-box position="2.2 .2 -1.2" width=".4" height=".4" depth=".06" color="#333"></a-box>`);
+  for (let x = -40; x < 40; x += 4) add(`<a-box position="${x} .006 -14" width="1.8" height=".01" depth=".15" color="#eee"></a-box>`);
+  add(`<a-entity position="-6 0 -13.3"><a-box position="0 1.6 0" width="10" height="2.8" depth="2.5" material="color:#d62828;roughness:.5"></a-box>
+    <a-box position="0 1.9 1.26" width="9.4" height=".9" depth=".02" material="color:#bfe3f5;roughness:.1;metalness:.3"></a-box>
+    <a-box position="0 .35 0" width="9.8" height=".3" depth="2.4" color="#222"></a-box>
+    <a-text value="CAMPUS BUS 21" position="0 1.0 1.27" align="center" width="5" color="#fff"></a-text>
+    ${[-3.3, 3.3].map(x => `<a-cylinder rotation="90 0 0" position="${x} .5 1.1" radius=".5" height=".3" color="#111"></a-cylinder><a-cylinder rotation="90 0 0" position="${x} .5 -1.1" radius=".5" height=".3" color="#111"></a-cylinder>`).join('')}</a-entity>
+    <a-entity position="3.5 0 -9.6"><a-box position="0 2.5 0" width="3.4" height=".08" depth="1.4" color="#2b4a63"></a-box>
+    <a-box position="-1.6 1.25 0" width=".06" height="2.5" depth=".06" color="#555"></a-box><a-box position="1.6 1.25 0" width=".06" height="2.5" depth=".06" color="#555"></a-box>
+    <a-box position="0 1.3 -.65" width="3.2" height="2.2" depth=".02" material="color:#cfe8f5;opacity:.35;transparent:true"></a-box>
+    <a-box position="0 .45 -.35" width="2.4" height=".06" depth=".45" color="#6b4a32"></a-box></a-entity>
+    <a-cylinder position="6 1.3 -9" radius=".03" height="2.6" color="#666"></a-cylinder><a-box position="6 2.5 -9" width=".5" height=".5" depth=".03" color="#1e6fd9"></a-box>
+    <a-text value="BUS&#10;STOP" position="6 2.5 -8.97" align="center" width="1" color="#fff"></a-text>`);
+  [[-7, -3], [7.5, -2], [-8.5, -7], [8, -6.5], [-4.5, -10], [-9.5, 0]].forEach(([x, z]) => add(`<a-cylinder position="${x} 1.1 ${z}" radius=".18" height="2.2" color="#5b3f2a"></a-cylinder><a-sphere position="${x} 3 ${z}" radius="1.5" material="color:#2f7a3a;roughness:1"></a-sphere><a-sphere position="${x + .7} 2.5 ${z + .3}" radius="1.1" material="color:#3a8a44;roughness:1"></a-sphere>`));
+  [-5, 5].forEach(x => add(`<a-cylinder position="${x} 2 -6" radius=".05" height="4" color="#333"></a-cylinder><a-sphere position="${x} 4.05 -6" radius=".18" material="color:#fff;emissive:#fff4cc;emissiveIntensity:.6"></a-sphere>`));
+  for (let i = 0; i < 8; i++) { const h = 8 + ((i * 7) % 5) * 3; add(`<a-box position="${-38 + i * 11} ${h / 2} -26" width="9" height="${h}" depth="9" material="src:url(${wins});repeat:3 ${Math.round(h / 4)};roughness:.9"></a-box>`); }
+  add(`<a-entity id="aed" visible="false" position="-.35 .045 -1.75"><a-box width=".3" height=".07" depth=".22" color="#f1c40f"></a-box><a-text id="aedT" value="AED" rotation="-90 0 0" position="0 .037 -.04" align="center" width=".3" wrap-count="18" color="#111"></a-text><a-cylinder position="-.09 .04 .06" radius=".03" height=".015" color="#1db954"></a-cylinder><a-cylinder position=".09 .04 .06" radius=".035" height=".015" color="#ff9f1c"></a-cylinder></a-entity>`);
+  const shade = el => setTimeout(() => el.object3D.traverse(o => { if (o.isMesh && !(o.el && o.el.tagName === 'A-TEXT')) { o.castShadow = o.receiveShadow = true; } }), 400);
+  shade(env);
+
+  // ---------- Grabbable objects ----------
+  const G = {};
+  for (const [k, h] of Object.entries(OB)) { add(`<a-entity id="o-${k}" visible="false"><a-sphere class="glow" radius=".13" material="shader:flat;color:#22e07a;opacity:.22;transparent:true"></a-sphere>${h}</a-entity>`, objs); G[k] = { el: $('#o-' + k), placed: false, held: null, active: false, near: 0 }; }
+
+  // ---------- Target markers + progress ring + panels ----------
+  const mk = [0, 1, 2].map(() => { const m = document.createElement('a-sphere'); m.setAttribute('radius', .07); m.setAttribute('visible', false);
+    m.setAttribute('material', 'shader:flat;color:#22e07a;opacity:.55;transparent:true');
+    m.setAttribute('animation', 'property:scale;from:1 1 1;to:1.35 1.35 1.35;dir:alternate;dur:450;loop:true;easing:easeInOutSine');
+    m.addEventListener('click', () => poke()); $('#markers').appendChild(m); return m; });
+  const ring = $('#pring');
+  const mkPanel = (parent, pos, rot, scale) => { const e = document.createElement('a-entity'); e.setAttribute('position', pos); e.setAttribute('rotation', rot); e.setAttribute('scale', scale);
+    e.innerHTML = `<a-plane width=".62" height=".42" material="shader:flat;color:#0d2230;opacity:.92;transparent:true"></a-plane>
+    <a-text class="pt" position="-.28 .18 .01" anchor="left" baseline="top" width=".62" wrap-count="30" color="#ff6b6b"></a-text>
+    <a-text class="pb" position="-.28 .12 .01" anchor="left" baseline="top" width=".58" wrap-count="38" color="#fff"></a-text>
+    <a-text class="pf" position="-.28 -.15 .01" anchor="left" baseline="top" width=".58" wrap-count="38" color="#ffd166"></a-text>`;
+    parent.appendChild(e); return { root: e, t: e.querySelector('.pt'), b: e.querySelector('.pb'), f: e.querySelector('.pf') }; };
+  const P = [mkPanel(cam, '0 -.38 -1.1', '-8 0 0', '1.2 1.2 1.2'), mkPanel($('#leftHand'), '0 .14 -.02', '-40 0 0', '.6 .6 .6')];
+  P[1].root.setAttribute('visible', false); P[0].root.setAttribute('visible', false);
+  sc.addEventListener('enter-vr', () => { inVR = true; $('#hud').style.display = 'none'; P[1].root.setAttribute('visible', true); vrState(); });
+  sc.addEventListener('exit-vr', () => { inVR = false; $('#hud').style.display = ''; P[1].root.setAttribute('visible', false); vrState(); });
+  const UI = (t, d, f) => { P.forEach(p => { p.t.setAttribute('value', t); p.b.setAttribute('value', d); p.f.setAttribute('value', f || ''); }); $('#ht').textContent = t; $('#hd').textContent = d; $('#hf').textContent = ''; };
+  let lastF = ''; const foot = x => { if (x !== lastF) { lastF = x; P.forEach(p => p.f.setAttribute('value', x)); $('#hf').textContent = x; } };
+
+  // ---------- State and helpers ----------
+  const S = { sc: null, key: '', i: -1, prog: 0, n: 0, per: [], last: 0, lock: false, t: 0, end: false, hb: 0 };
+  let stat = { ints: [], good: 0 }, voice = true, ctx = null, metro = null, menuOn = true, next = null;
+  const cur = () => S.sc && S.sc.steps[S.i];
+  const vrBtns = {}; let inVR = false;   // controller-clickable buttons on the left-hand panel
+  const H = ['#leftHand', '#rightHand'].map(s => ({ el: $(s), pos: V(), prev: V(), vel: V(), speed: 0, btn: 0, cool: -9, has: false, obj: null, p: { st: 'up', peak: -9, tr: 0 } }));
+  const VRH = () => sc.is('vr-mode') ? H : [];
+  const tmp = V(), AC = {};
+  const tp = (s, out = V()) => { if (s === 'ear') { cam.object3D.getWorldPosition(out); return out; }
+    if (s.startsWith('w:')) return out.set(...s.slice(2).split(',').map(Number));
+    const e = AC[s] || (AC[s] = $('#patient [data-n=' + s + ']')); e.object3D.getWorldPosition(out); return out; };
+  const say = (t, a) => { if (!voice || !t || !('speechSynthesis' in window)) return; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.rate = a ? .9 : 1; u.pitch = a ? .7 : 1; speechSynthesis.speak(u); } catch (e) {} };
+  const initAudio = () => { if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); };
+  const beep = f => { if (!ctx) return; const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = f; g.gain.value = .08; o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + .05); };
+  const stopM = () => { if (metro) clearInterval(metro); metro = null; };
+  const buzz = h => { try { const gp = h.el.components['tracked-controls'].controller.gamepad; if (gp.hapticActuators && gp.hapticActuators[0]) gp.hapticActuators[0].pulse(.7, 50); } catch (e) {} };
+  window.aed = v => $('#aed').setAttribute('visible', !!v);
+  window.aedT = t => $('#aedT').setAttribute('value', t);
+  window.eject = () => { const m = tp('mouth'); add(`<a-sphere position="${m.x} ${m.y} ${m.z}" radius=".02" color="#c9a227" animation="property:position;to:${m.x} .05 ${m.z + .9};dur:700;easing:easeOutQuad"></a-sphere>`, $('#props')); };
+  const dip = () => { const t = $('#patient [data-t]'); if (t) { t.object3D.position.z = -.035; setTimeout(() => t.object3D.position.z = 0, 110); } };
+
+  // ---------- Scenario control ----------
+  const view = () => { const st = cur(); $('#hs').hidden = !!S.sc; ['#go', '#rep'].forEach(q => $(q).hidden = !st);
+    if (st) { $('#go').textContent = st.type === 'push' ? 'Push (Space)' : st.type === 'wait' ? 'Please wait...' : 'Do this step (Space)'; $('#go').disabled = st.type === 'wait'; }
+    $('#home').hidden = !S.sc; const h = $('#hud').style; const up = !!S.sc; h.top = up ? '12px' : 'auto'; h.bottom = up ? 'auto' : '12px'; vrState(); };   // panel on top so the patient stays visible
+  function vrState() { const st = cur();
+    Object.entries(vrBtns).forEach(([id, o]) => { const show = inVR && (id === 'go' || id === 'rep' ? !!st : id === 'home' ? !!S.sc : true);
+      o.el.setAttribute('visible', show); o.el.classList.toggle('interact', show); });
+    if (vrBtns.go) vrBtns.go.t.setAttribute('value', st && st.type === 'push' ? 'Push' : st && st.type === 'wait' ? 'Wait...' : 'Do step'); }
+  function toMenu() { clearTimeout(next); S.i = -1; $('#rig').object3D.position.set(0, 0, .5); stopM(); window.speechSynthesis && speechSynthesis.cancel(); S.sc = null; S.end = false; ['#patient'].forEach(s => { const e = $(s); e && e.remove(); }); $('#props').innerHTML = ''; aed(0);
+    Object.values(G).forEach(g => { g.el.setAttribute('visible', false); g.active = false; }); mk.forEach(m => { m.setAttribute('visible', false); m.classList.remove('interact'); }); ring.setAttribute('visible', false);
+    menuOn = true; $('#menu').setAttribute('visible', true); document.querySelectorAll('.mbtn').forEach(b => b.classList.add('interact'));
+    UI('First Aid Trainer', 'Point a controller at a scenario button and pull the trigger (or touch it). Left stick walks, right stick turns. Hold GRIP or TRIGGER to pick things up. The panel on your left hand has Do step, Repeat, Voice and Menu buttons: point your right controller at them and pull the trigger.', 'A/X repeat | B/Y menu | Stick-click voice on/off'); $('#hd').textContent = 'Choose a scenario below.'; view(); }
+  function start(k) {
+    initAudio(); clearTimeout(next); stopM(); const c = SC[k]; S.i = -1; S.end = false; S.sc = c; S.key = k; stat = { ints: [], good: 0 }; AC.__ = 0; for (const a in AC) delete AC[a];
+    menuOn = false; $('#menu').setAttribute('visible', false); document.querySelectorAll('.mbtn').forEach(b => b.classList.remove('interact'));
+    $('#patient') && $('#patient').remove(); $('#props').innerHTML = ''; aed(0); aedT('AED');
+    const lie = c.pose === 'lie', g = document.createElement('a-entity'); g.id = 'patient';
+    g.setAttribute('position', lie ? '.85 .12 -2.5' : '0 .01 -2.5'); g.setAttribute('rotation', lie ? '-90 90 0' : '0 0 0'); g.innerHTML = person(c);
+    env.appendChild(g); shade(g);
+    if (c.pool) add(`<a-circle rotation="-90 0 0" position=".14 .012 -2.6" radius=".28" material="color:#7a0c0c;opacity:.85;transparent:true"></a-circle>`, $('#props'));
+    if (c.props === 'bbq') add(`<a-entity position="-1.8 0 -2.9"><a-cylinder position="0 .8 0" radius=".4" height=".15" color="#222"></a-cylinder><a-circle rotation="-90 0 0" position="0 .88 0" radius=".35" material="shader:flat;color:#ff5a1f"></a-circle><a-cylinder position="-.25 .4 0" radius=".03" height=".8" color="#222"></a-cylinder><a-cylinder position=".25 .4 0" radius=".03" height=".8" color="#222"></a-cylinder></a-entity>`, $('#props'));
+    Object.entries(G).forEach(([k, o]) => { o.placed = false; o.held = null; o.active = false; o.near = 0; o.el.setAttribute('visible', false); o.el.querySelector('.glow').setAttribute('visible', true); o.el.object3D.position.set(...SP[k]); });
+    H.forEach(h => h.obj = null); UI(c.n, 'Get ready...', ''); view(); next = setTimeout(() => enter(0), 500); }
+  function saved() {
+    $('#patient') && $('#patient').remove(); $('#props').innerHTML = ''; aed(0);
+    Object.values(G).forEach(g => { g.el.setAttribute('visible', false); g.active = false; });
+    const g = document.createElement('a-entity'); g.id = 'patient'; g.setAttribute('position', '0 .01 -2.5');
+    g.innerHTML = person({ shirt: S.sc.shirt, wound: S.sc.wound, burn: S.sc.burn, saved: 1 }); env.appendChild(g); shade(g);
+    add(`<a-text value="PERSON SAVED!" position="0 2.15 -2.5" align="center" width="4" color="#0a7d32"></a-text>`, $('#props'));
+  }
+  function enter(i) {
+    stopM(); S.i = i; S.prog = 0; S.n = 0; S.per = []; S.last = 0; S.lock = false; lastF = '';
+    mk.forEach(m => { m.setAttribute('visible', false); m.classList.remove('interact'); }); ring.setAttribute('visible', false);
+    const st = cur();
+    if (!st) { S.end = true; menuOn = false; saved(); const bpm = stat.ints.length ? Math.round(60000 / (stat.ints.reduce((a, b) => a + b, 0) / stat.ints.length)) : 0;
+      UI('Person saved!', S.sc.n + ' finished.' + (bpm ? ` CPR rate ${bpm}/min, in range ${Math.round(100 * stat.good / stat.ints.length)}%.` : '') + ' Training aid only: take a certified first aid course.', 'Press B or Y (or the Menu button) for the menu'); say('Well done. You saved the person.'); view(); return; }
+    UI(`Step ${i + 1} of ${S.sc.steps.length}: ${st.t}`, st.d, ''); say(st.say);
+    const specs = st.type === 'grab' ? st.o.map(o => o.to !== 'ear' ? o.to : 'w:' + SP[o.id].join(',')) : (st.type === 'wait' ? [] : [].concat(st.a));
+    specs.slice(0, 3).forEach((sp, k) => { const p = tp(sp, tmp); mk[k].object3D.position.copy(p); mk[k].setAttribute('visible', true); mk[k].classList.add('interact'); });
+    if (specs.length) { ring.object3D.position.copy(tp(specs[0], tmp)); ring.setAttribute('visible', true); ring.setAttribute('geometry', 'thetaLength', 0); }
+    (st.o || []).forEach(o => { const g = G[o.id]; if (!g.placed) { g.active = true; g.el.setAttribute('visible', true); } });
+    if (st.obj) { const g = G[st.obj]; g.active = true; g.el.setAttribute('visible', true); }
+    if (st.metro) { stopM(); metro = setInterval(() => beep(660), 545); }
+    if (st.aedv) aed(1); if (st.on) st.on(); view(); }
+  function done() { if (S.lock) return; S.lock = true; const st = cur(); stopM(); foot(st.ok || 'Well done!'); if (st.ok) say(st.ok); if (st.fin) st.fin();
+    (st.o || []).forEach(o => { G[o.id].active = false; }); if (st.obj) { G[st.obj].active = false; G[st.obj].el.querySelector('[data-s]').setAttribute('visible', false); }
+    next = setTimeout(() => enter(S.i + 1), 1600); }
+
+  // ---------- Interaction logic ----------
+  function compress(amp, h) {
+    const now = performance.now(), st = cur(); let m = amp < .04 ? 'Push deeper' : amp > .1 ? 'Too deep' : 'Good depth';
+    if (S.last) { const dt = now - S.last; if (dt < 2500) { stat.ints.push(dt); const b = Math.round(60000 / dt); if (b >= 98 && b <= 122) { stat.good++; m += ` | Good rhythm ${b}/min`; } else m += b > 122 ? ` | Too fast ${b}/min` : ` | Too slow ${b}/min`; } }
+    S.last = now; S.n++; dip(); if (h) buzz(h); foot(`Push ${S.n} / ${st.n}: ${m}`); }
+  function pushTick(h, cp) {
+    const p = h.p, y = h.pos.y, dx = h.pos.x - cp.x, dz = h.pos.z - cp.z;
+    if (dx * dx + dz * dz > .09 || y < cp.y - .05 || y > cp.y + 1.3) { p.st = 'up'; p.peak = -9; return; }
+    if (p.st === 'up') { if (y > p.peak) p.peak = y; else if (y < p.peak - .03) { p.st = 'down'; p.tr = y; } }
+    else { if (y < p.tr) p.tr = y; else if (y > p.tr + .012) { compress(p.peak - p.tr, h); p.st = 'up'; p.peak = y; } } }
+  function place(g, o, p) { g.placed = true; g.active = false; g.near = 0; if (g.held) { g.held.obj = null; g.held = null; } g.el.querySelector('.glow').setAttribute('visible', false);
+    if (o.to === 'ear') setTimeout(() => g.el.setAttribute('visible', false), 700); else g.el.object3D.position.set(p.x, p.y + .02, p.z); H.forEach(buzz); beep(880); }
+  function poke() { const st = cur(); if (S.lock || !st) return; initAudio(); // mouse fallback
+    if (st.type === 'push') { compress(.06, null); return; }   // CPR keeps counting each click
+    if (st.type === 'grab') st.o.forEach(o => { const g = G[o.id]; if (!g.placed) place(g, o, tp(o.to, V())); });
+    if (st.type === 'strike') { S.n = st.n; [].concat(st.a).forEach((a, i) => S.per[i] = 1); }
+    S.prog = 1; done(); }
+
+  function stepTick(dt) {
+    const st = cur(); if (!st || S.lock) return; S.t += dt;
+    const camP = tp('ear', V());
+    if (st.type === 'gaze') { const c = cam.getObject3D('camera'), f = V(); c.getWorldDirection(f); const d = tp(st.a, V()).sub(camP), dist = d.length(); d.normalize();
+      const ok = f.dot(d) > Math.cos(.32) && dist < 14; S.prog = ok ? S.prog + dt / st.secs : Math.max(0, S.prog - dt / (2 * st.secs)); }
+    else if (st.type === 'strike') { const as = [].concat(st.a);
+      for (const h of VRH()) { if (h.speed < st.speed || S.t - h.cool < .45) continue;
+        as.forEach((a, i) => { if (h.pos.distanceTo(tp(a, tmp)) < st.r) { h.cool = S.t; S.per[i] = (S.per[i] || 0) + 1; S.n++; buzz(h); beep(880); } }); }
+      foot(`Hits ${S.n} / ${st.n}`); S.prog = as.every((_, i) => S.per[i] > 0) ? Math.min(1, S.n / st.n) : Math.min(.99, S.n / st.n); }
+    else if (st.type === 'push') { const cp = tp(st.a, V()); VRH().forEach(h => pushTick(h, cp)); S.prog = Math.min(1, S.n / st.n); }
+    else if (st.type === 'grab') { st.o.forEach(o => { const g = G[o.id]; if (g.placed) return; const p = tp(o.to, tmp);
+        if (g.el.object3D.position.distanceTo(p) < o.r) { g.near += dt; if (g.near > .4) place(g, o, p.clone()); } else g.near = 0; });
+      S.prog = st.o.filter(o => G[o.id].placed).length / st.o.length; foot(`Done ${Math.round(S.prog * st.o.length)} / ${st.o.length}`); }
+    else if (st.type === 'hold') { const p = tp(st.a, V()); let ok = false;
+      if (st.obj) { const g = G[st.obj]; ok = !!g.held && g.el.object3D.position.distanceTo(p) < st.r; g.el.querySelector('[data-s]').setAttribute('visible', ok); }
+      else VRH().forEach(h => { if (h.btn > 0 && h.pos.distanceTo(p) < st.r) ok = true; });
+      S.prog = ok ? S.prog + dt / st.secs : Math.max(0, S.prog - dt / (2 * st.secs));
+      if (ok && S.t - S.hb > .35) { S.hb = S.t; H.forEach(h => h.btn > 0 && buzz(h)); } foot(ok ? `Holding ${Math.round(S.prog * 100)}%` : 'Get closer and hold'); }
+    else if (st.type === 'wait') { S.prog += dt / st.secs; foot('Stand clear...'); }
+    ring.setAttribute('geometry', 'thetaLength', Math.min(1, S.prog) * 360);
+    if (S.prog >= 1) done(); }
+
+  TICK = dt => {
+    VRH().forEach(h => { h.el.object3D.getWorldPosition(h.pos);
+      if (h.has) h.vel.lerp(h.pos.clone().sub(h.prev).divideScalar(dt), .5); h.prev.copy(h.pos); h.has = true; h.speed = h.vel.length();
+      if (h.btn > 0 && !h.obj) { let best = null, bd = .17; for (const g of Object.values(G)) { if (!g.active || g.placed || g.held) continue; const d = g.el.object3D.position.distanceTo(h.pos); if (d < bd) { bd = d; best = g; } } if (best) { h.obj = best; best.held = h; buzz(h); } }
+      if (h.btn === 0 && h.obj) { h.obj.held = null; h.obj = null; }
+      if (h.obj) h.obj.el.object3D.position.set(h.pos.x, h.pos.y + .02, h.pos.z); });
+    if (menuOn) { VRH().forEach(h => document.querySelectorAll('.mbtn').forEach(b => { if (!S.sc || S.end) { const p = V(); b.object3D.getWorldPosition(p); if (h.pos.distanceTo(p) < .1 && S.t - h.cool > 1) { h.cool = S.t; S.sc = null; start(b.dataset.k); } } })); S.t += dt; }
+    else stepTick(dt); };
+
+  // ---------- Inputs ----------
+  H.forEach(h => { ['gripdown', 'triggerdown'].forEach(e => h.el.addEventListener(e, () => { h.btn++; initAudio(); })); ['gripup', 'triggerup'].forEach(e => h.el.addEventListener(e, () => { h.btn = Math.max(0, h.btn - 1); }));
+    h.el.addEventListener('thumbstickdown', () => setVoice(!voice)); });
+  const rep = () => { const st = cur(); st && say(st.say); };
+  function setVoice(v) { voice = v; $('#snd').textContent = 'Voice: ' + (v ? 'on' : 'off'); vrBtns.snd && vrBtns.snd.t.setAttribute('value', 'Voice ' + (v ? 'on' : 'off')); if (!v && window.speechSynthesis) speechSynthesis.cancel(); }
+  // Controller buttons on the left-hand panel: point the other controller at one and pull the trigger
+  [['go', 'Do step', '#22c55e', -.225, () => { const st = cur(); if (st && st.type !== 'wait') poke(); }],
+   ['rep', 'Repeat', '#3b82f6', -.075, () => { setVoice(true); rep(); }],
+   ['snd', 'Voice on', '#8e44ad', .075, () => setVoice(!voice)],
+   ['home', 'Menu', '#e67e22', .225, toMenu]].forEach(([id, label, col, x, fn]) => {
+    const b = document.createElement('a-entity'); b.setAttribute('position', `${x} -.28 .01`); b.setAttribute('visible', false);
+    b.innerHTML = `<a-box width=".14" height=".1" depth=".02" material="color:${col};roughness:.6"></a-box><a-text value="${label}" position="0 0 .015" align="center" width=".6" color="#fff"></a-text>`;
+    b.addEventListener('click', e => { initAudio(); fn(); H.forEach(buzz); });
+    P[1].root.appendChild(b); vrBtns[id] = { el: b, t: b.querySelector('a-text') }; });
+  ['#rightHand:abuttondown', '#leftHand:xbuttondown'].forEach(s => { const [a, b] = s.split(':'); $(a).addEventListener(b, rep); });
+  ['#rightHand:bbuttondown', '#leftHand:ybuttondown'].forEach(s => { const [a, b] = s.split(':'); $(a).addEventListener(b, toMenu); });
+  document.querySelectorAll('.mbtn').forEach(b => b.addEventListener('click', () => { if (menuOn) start(b.dataset.k); }));
+  addEventListener('keydown', e => { const k = e.key.toLowerCase(); if (k === 'r') rep(); if (k === 'm') toMenu(); if ('1234'.includes(k) && k) start(['cpr', 'choke', 'bleed', 'burn'][+k - 1]); });
+
+  // ---------- On-screen buttons ----------
+  const press = (q, f) => $(q).addEventListener('click', e => { e.currentTarget.blur(); f(); });
+  document.querySelectorAll('[data-s]').forEach(b => { if (b.tagName === 'BUTTON') b.addEventListener('click', () => { b.blur(); start(b.dataset.s); }); });
+  press('#go', poke); press('#rep', () => { setVoice(true); rep(); }); press('#home', toMenu);
+  press('#snd', () => setVoice(!voice));
+  addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) poke(); } });
+
+  // Optional realistic model: drop assets/patient.glb (standing, facing +Z, feet at y=0) and it replaces the built-in body
+  toMenu();
+}
+})();
+</script>
+<style>
+#hud{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:10;width:min(640px,94vw);max-height:45vh;overflow:auto;box-sizing:border-box;padding:12px 16px;border-radius:14px;background:rgba(13,34,48,.92);color:#fff;font:15px/1.4 system-ui,sans-serif;text-align:center}
+#hud h2{margin:0 0 4px;font-size:18px;color:#ff8f8f}#hud p{margin:4px 0}#hf{color:#ffd166;min-height:1.4em}
+#hud button{margin:4px;padding:10px 16px;border:0;border-radius:9px;background:#dfe8ee;color:#10222e;font:600 15px system-ui,sans-serif;cursor:pointer}
+#hud #go{background:#22c55e;color:#04210f;min-width:200px}#hud button[hidden]{display:none}#hud button:disabled{opacity:.45}
+</style>
+</head>
+<body>
+<div id="hud">
+  <h2 id="ht">Loading...</h2><p id="hd"></p><p id="hf"></p>
+  <div id="hs"><button data-s="cpr">1. Cardiac arrest (CPR)</button><button data-s="choke">2. Choking</button><button data-s="bleed">3. Bleeding</button><button data-s="burn">4. Burn</button></div>
+  <div id="hc"><button id="go">Do this step (Space)</button><button id="rep">Repeat voice (R)</button><button id="snd">Voice: on</button><button id="home">Menu (M)</button></div>
+</div>
+<a-scene trainer shadow="type: pcfsoft" fog="type: linear; color: #bcdcf2; near: 25; far: 90" renderer="antialias: true" cursor="rayOrigin: mouse" raycaster="objects: .interact, .interact *; far: 12" background="color: #8cc4ee">
+  <a-sky color="#8cc4ee"></a-sky>
+  <a-entity light="type: ambient; color: #c9d3e0; intensity: .6"></a-entity>
+  <a-entity light="type: hemisphere; color: #f3f7ff; groundColor: #7a8a60; intensity: .55"></a-entity>
+  <a-entity light="type: directional; color: #fff5e0; intensity: 1.0; castShadow: true; shadowCameraLeft: -9; shadowCameraRight: 9; shadowCameraTop: 9; shadowCameraBottom: -9; shadowMapWidth: 2048; shadowMapHeight: 2048; target: #env" position="-6 12 6"></a-entity>
+
+  <a-entity id="env"></a-entity>
+  <a-entity id="props"></a-entity>
+  <a-entity id="objs"></a-entity>
+  <a-entity id="markers"></a-entity>
+  <a-ring id="pring" radius-inner=".1" radius-outer=".125" theta-length="0" material="shader:flat;color:#ffd166" look-at="#cam" visible="false"></a-ring>
+
+  <a-entity id="menu" position="0 1.68 -.6">
+    <a-text value="Choose a scenario: point at a button and pull the trigger" position="0 .32 0" align="center" width="1.9" color="#fff"></a-text>
+    <a-entity class="mbtn interact" data-k="cpr" position="-.93 0 0"><a-box width=".56" height=".3" depth=".05" color="#c0392b"></a-box><a-text value="Cardiac arrest&#10;CPR + AED" position="0 0 .03" align="center" width=".6" color="#fff"></a-text></a-entity>
+    <a-entity class="mbtn interact" data-k="choke" position="-.31 0 0"><a-box width=".56" height=".3" depth=".05" color="#8e44ad"></a-box><a-text value="Choking&#10;adult" position="0 0 .03" align="center" width=".6" color="#fff"></a-text></a-entity>
+    <a-entity class="mbtn interact" data-k="bleed" position=".31 0 0"><a-box width=".56" height=".3" depth=".05" color="#a93226"></a-box><a-text value="Severe&#10;bleeding" position="0 0 .03" align="center" width=".6" color="#fff"></a-text></a-entity>
+    <a-entity class="mbtn interact" data-k="burn" position=".93 0 0"><a-box width=".56" height=".3" depth=".05" color="#d35400"></a-box><a-text value="Burn&#10;injury" position="0 0 .03" align="center" width=".6" color="#fff"></a-text></a-entity>
+  </a-entity>
+
+  <a-entity id="rig" thumb-locomotion position="0 0 .5">
+    <a-entity id="cam" camera look-controls wasd-controls="acceleration: 40" position="0 1.6 0"></a-entity>
+    <a-entity id="leftHand" laser-controls="hand: left" raycaster="objects: .interact, .interact *; far: 8; lineColor: #ffffff"></a-entity>
+    <a-entity id="rightHand" laser-controls="hand: right" raycaster="objects: .interact, .interact *; far: 8; lineColor: #ffffff"></a-entity>
+  </a-entity>
+</a-scene>
+</body>
+</html>
